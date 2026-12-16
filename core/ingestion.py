@@ -44,18 +44,15 @@ def extract_text(file_path: str) -> str:
         return _extract_csv(file_path)
     if ext in CODE_EXTENSIONS or ext in (".txt", ".md"):
         return _extract_plaintext(file_path)
-    else:
-        raise ValueError(f"Unsupported or binary file type: {ext}")
 
     # Fallback: try plaintext decode, otherwise refuse
     #basically, it's trying to accept documents that don't have specified filepaths
     #SO LONG AS they are actually plaintext
     #this is the problematic part, combined with problematic extract mode for utf-8
-    #since the lecture doesn't state this as accepted, remove it
-    #try:
-        #return _extract_plaintext(file_path)
-    #except UnicodeDecodeError:
-        #raise ValueError(f"Unsupported or binary file type: {ext}")
+    try:
+        return _extract_plaintext(file_path)
+    except UnicodeDecodeError:
+        raise ValueError(f"Unsupported or binary file type: {ext}")
 
 
 def _extract_pdf(path: str) -> str:
@@ -116,7 +113,7 @@ def _extract_plaintext(path: str) -> str:
     #however, this mode replaces it with a '?' character
     #the issue arises here - the point of this fn is to accept any file that is actually plaintext
     #but the extraction doesn't properly abort the process if bytes don't match up
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
+    with open(path, "r", encoding="utf-8", errors="strict") as f:
         return f.read()
 
 
