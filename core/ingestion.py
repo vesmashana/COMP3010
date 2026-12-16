@@ -17,15 +17,20 @@ import openpyxl
 from .config import settings
 from .token_utils import count_tokens, tokens_to_chars
 
+#code extensions array lists the extensions it can accept for code
 CODE_EXTENSIONS = {
     ".py", ".js", ".ts", ".go", ".java", ".c", ".cpp", ".rb", ".php",
     ".yaml", ".yml", ".json", ".conf", ".cfg", ".ini", ".sh", ".tf",
     ".env", ".xml", ".sql", ".log",
 }
 
-
+#upload section
+#called in core/routers/upload.py for uploads
+#to summarise changes - the presentation does not state that there should be a fallback for other text types
+#so, i've removed the use of the plaintext extraction 
 def extract_text(file_path: str) -> str:
     ext = os.path.splitext(file_path)[1].lower()
+    print("Debug:" + ext)
 
     if ext == ".pdf":
         return _extract_pdf(file_path)
@@ -39,12 +44,18 @@ def extract_text(file_path: str) -> str:
         return _extract_csv(file_path)
     if ext in CODE_EXTENSIONS or ext in (".txt", ".md"):
         return _extract_plaintext(file_path)
+    else:
+        raise ValueError(f"Unsupported or binary file type: {ext}")
 
     # Fallback: try plaintext decode, otherwise refuse
-    try:
-        return _extract_plaintext(file_path)
-    except UnicodeDecodeError:
-        raise ValueError(f"Unsupported or binary file type: {ext}")
+    #basically, it's trying to accept documents that don't have specified filepaths
+    #SO LONG AS they are actually plaintext
+    #this is the problematic part, combined with problematic extract mode for utf-8
+    #since the lecture doesn't state this as accepted, remove it
+    #try:
+        #return _extract_plaintext(file_path)
+    #except UnicodeDecodeError:
+        #raise ValueError(f"Unsupported or binary file type: {ext}")
 
 
 def _extract_pdf(path: str) -> str:
@@ -100,6 +111,11 @@ def _extract_csv(path: str) -> str:
 
 
 def _extract_plaintext(path: str) -> str:
+    #this function has different error modes
+    #if you put it on strict, it would raise an error for byte which is not supported in utf-8
+    #however, this mode replaces it with a '?' character
+    #the issue arises here - the point of this fn is to accept any file that is actually plaintext
+    #but the extraction doesn't properly abort the process if bytes don't match up
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         return f.read()
 
