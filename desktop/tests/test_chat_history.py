@@ -1,3 +1,4 @@
+#FAILED desktop/tests/test_chat_history.py::test_report_turns_are_persisted_too
 """Tests for engagement-scoped chat history persistence.
 
 Chat turns must survive app restarts and engagement switches: every /chat and

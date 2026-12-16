@@ -1,3 +1,5 @@
+#FRAMEWORKS are the guides/standards/etc which the model uses
+#to analyse your inputs
 import json
 import os
 

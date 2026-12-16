@@ -224,8 +224,8 @@ def main() -> None:
             _inject_external_link_handler(window)
 
         window.events.loaded += on_loaded
-        start_kwargs = {"icon": icon} if icon and icon.endswith(".ico") else {}
-        webview.start(**start_kwargs)
+        start_kwargs = {"icon": icon} if icon and icon.endswith(".ico") and sys.platform=="win32" else {}
+        webview.start(private_mode=False, **start_kwargs)
         _shutdown_server()
     except ImportError:
         print("pywebview not installed — opening in the default browser instead.")
