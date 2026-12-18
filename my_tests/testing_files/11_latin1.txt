@@ -1,0 +1,4 @@
+SENTINEL_START_7A3F
+# Reviewed by José Muñoz - café budget £1,000 (100% deg)
+snmp-server community "public"
+SENTINEL_END_E1D4

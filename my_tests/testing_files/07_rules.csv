@@ -1,0 +1,5 @@
+rule_id,action,protocol,source,destination,port,note
+1,permit,ip,any,any,any,SENTINEL_ROW_START
+2,deny,tcp,10.0.0.0/24,192.168.1.0/24,23,block telnet
+3,permit,udp,any,10.0.0.5,161,snmp community public
+4,deny,ip,0.0.0.0/0,any,any,SENTINEL_ROW_END

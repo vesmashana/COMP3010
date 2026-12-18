@@ -97,8 +97,8 @@ class Settings:
 
     # ---- RAG budgets ----
     max_context_tokens: int = _env_int("MAX_CONTEXT_TOKENS", "6000")
-    chunk_size_tokens: int = _env_int("CHUNK_SIZE_TOKENS", "500")
-    chunk_overlap_tokens: int = _env_int("CHUNK_OVERLAP_TOKENS", "75")
+    chunk_size_tokens: int = _env_int("CHUNK_SIZE_TOKENS", "400")
+    chunk_overlap_tokens: int = _env_int("CHUNK_OVERLAP_TOKENS", "60")
     top_k_user_doc: int = _env_int("TOP_K_USER_DOC", "6")
     top_k_framework: int = _env_int("TOP_K_FRAMEWORK", "4")
 

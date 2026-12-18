@@ -1,7 +1,48 @@
-from typing import List, Dict
+import os
+from typing import List, Dict, Optional, Tuple
 
 from .config import settings
 from . import vectorstore
+from .token_utils import count_tokens
+
+
+# ---- Debug: per-part token breakdown of the prompt ---------------------------
+# Enable with FORTIS_DEBUG_TOKENS=1. Uses the loaded GGUF model's own tokenizer
+# when a model is in memory (exact); otherwise falls back to the chars/4
+# estimate from token_utils (marked with "~"). Never triggers a model load.
+
+def _debug_tokens_enabled() -> bool:
+    return os.environ.get("FORTIS_DEBUG_TOKENS", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _debug_tokenizer() -> Tuple[Optional[object], str]:
+    try:
+        from engine import llama_engine
+        llm = llama_engine._STATE.get("model")
+        if llm is not None:
+            return llm, "model tokenizer"
+    except Exception:
+        pass
+    return None, "estimate chars/4"
+
+
+def _ntok(text: str, llm) -> int:
+    if not text:
+        return 0
+    if llm is not None:
+        try:
+            return len(llm.tokenize(text.encode("utf-8"), add_bos=False, special=True))
+        except Exception:
+            pass
+    return count_tokens(text)
+
+
+def _debug_print(line: str) -> None:
+    # errors="replace" so odd filenames can't crash a cp1252 Windows console
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        print(line.encode("ascii", errors="replace").decode("ascii"), flush=True)
 
 SYSTEM_PERSONA = """You are Fortis, a senior cybersecurity consultant AI. You help clients \
 with security work: reviewing documents, configurations, code, and logs; explaining \
@@ -63,14 +104,19 @@ def build_context_block(engagement_id: str, query: str) -> str:
         user_hits = rerank(query, user_hits, settings.top_k_user_doc)
         framework_hits = rerank(query, framework_hits, settings.top_k_framework)
 
+    debug = _debug_tokens_enabled()
+    llm, _ = _debug_tokenizer() if debug else (None, "")
+    debug_rows = []  # (label, tokens)
+
     parts = []
     if user_hits:
         parts.append("=== Retrieved excerpts from uploaded documents ===")
         for h in user_hits:
             meta = h["metadata"]
-            parts.append(
-                f"[{meta.get('filename')} — chunk {meta.get('chunk_index')}]\n{h['text']}"
-            )
+            piece = f"[{meta.get('filename')} — chunk {meta.get('chunk_index')}]\n{h['text']}"
+            parts.append(piece)
+            if debug:
+                debug_rows.append((f"doc   {meta.get('filename')} #{meta.get('chunk_index')}", _ntok(piece, llm)))
     else:
         parts.append("=== No uploaded documents matched this query ===")
 
@@ -81,9 +127,20 @@ def build_context_block(engagement_id: str, query: str) -> str:
             tag = f"{meta.get('framework')} {meta.get('control_id')}"
             version = meta.get("version")
             suffix = f" ({version})" if version else ""
-            parts.append(f"[{tag}{suffix}] {h['text']}")
+            piece = f"[{tag}{suffix}] {h['text']}"
+            parts.append(piece)
+            if debug:
+                debug_rows.append((f"frame {tag}", _ntok(piece, llm)))
+
+    if debug:
+        # stashed for build_chat_messages to print alongside the other parts
+        global _LAST_CONTEXT_DEBUG
+        _LAST_CONTEXT_DEBUG = debug_rows
 
     return "\n\n".join(parts)
+
+
+_LAST_CONTEXT_DEBUG: List[Tuple[str, int]] = []
 
 
 _LLM_HISTORY_WINDOW = 16  # messages sent to the model, regardless of archive size
@@ -117,4 +174,40 @@ def build_chat_messages(
             ),
         }
     )
+
+    if _debug_tokens_enabled():
+        _print_token_breakdown(messages, system_content, role, history, context, user_message)
+
     return messages
+
+
+def _print_token_breakdown(messages, system_content, role, history, context, user_message) -> None:
+    llm, source = _debug_tokenizer()
+    est = "" if llm is not None else "~"
+
+    persona = _ntok(SYSTEM_PERSONA, llm)
+    role_tok = _ntok(ROLE_PRESETS[role], llm) if role in ROLE_PRESETS else 0
+    hist_tok = sum(_ntok(m.get("content", ""), llm) for m in history)
+    ctx_tok = _ntok(context, llm)
+    q_tok = _ntok(user_message, llm)
+    total = sum(_ntok(m.get("content", ""), llm) for m in messages)
+    wrapper = total - persona - role_tok - hist_tok - ctx_tok - q_tok  # headers, joins, closing instruction
+
+    rows = list(_LAST_CONTEXT_DEBUG)
+    chunk_sum = sum(t for _, t in rows)
+
+    w = 34
+    _debug_print(f"\n----- PROMPT TOKENS ({source}) -----")
+    _debug_print(f"{'system persona':<{w}} {est}{persona:>6}")
+    if role_tok:
+        _debug_print(f"{'role preset (' + role + ')':<{w}} {est}{role_tok:>6}")
+    _debug_print(f"{'history (' + str(len(history)) + ' msgs)':<{w}} {est}{hist_tok:>6}")
+    _debug_print(f"{'RAG context block':<{w}} {est}{ctx_tok:>6}")
+    for label, t in rows:
+        _debug_print(f"  {label[:w - 2]:<{w - 2}} {est}{t:>6}")
+    if rows:
+        _debug_print(f"  {'(headers/separators)':<{w - 2}} {est}{ctx_tok - chunk_sum:>6}")
+    _debug_print(f"{'user question':<{w}} {est}{q_tok:>6}")
+    _debug_print(f"{'wrapper text':<{w}} {est}{wrapper:>6}")
+    _debug_print(f"{'TOTAL (excl. chat template)':<{w}} {est}{total:>6}   / n_ctx {settings.n_ctx}")
+    _debug_print("-" * (w + 8))

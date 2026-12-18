@@ -16,6 +16,7 @@ import openpyxl
 
 from .config import settings
 from .token_utils import count_tokens, tokens_to_chars
+from core.embeddings import _get_model
 
 #code extensions array lists the extensions it can accept for code
 CODE_EXTENSIONS = {
@@ -24,13 +25,89 @@ CODE_EXTENSIONS = {
     ".env", ".xml", ".sql", ".log",
 }
 
+#uploads in server.py works like:
+#1. extract
+#2. chunk
+#3. calls vectorstore.add_user_document_chunks to embed+store it
+#so - 
+#1. create a tokenisation function which tokenises the entire text and gets
+#the values for where each should be split (because it shouldn't store
+#tokenised text)
+#2. create a new chunking fn using tokenisation fn
+#3. get enhanced chunk fn to use that instead
+#-----------made it to here so far-------------#
+#4. alter uploads in server.py to call it
+#5. change add_user_document_chunks to no longer have tokenisation step
+def tokenise(text):
+    bge = _get_model()
+    tokens = bge.tokenizer
+    tokenized = tokens(text, add_special_tokens=False, return_offsets_mapping=True)
+    #tells you where each token is by array index like token 1 is 0-2, etc
+    return tokenized["offset_mapping"]
+
+def tokenised_chunking(
+    text: str,
+    chunk_size_tokens: int = None,
+    overlap_tokens: int = None,
+) -> List[str]:
+
+    chunk_size_tokens = chunk_size_tokens or settings.chunk_size_tokens
+    overlap_tokens = overlap_tokens or settings.chunk_overlap_tokens
+
+    paragraphs = [p for p in text.split("\n\n") if p.strip()]
+    chunks: List[str] = []
+    current: List[str] = []
+    current_tokens = 0
+
+    def flush():
+            if current:
+                chunks.append("\n\n".join(current).strip())
+    
+    #go one paragraph at a time
+    for para in paragraphs:
+        #1. measure the paragraph - how many tokens are in it
+        offsets = tokenise(para)
+        para_tokens = len(offsets)
+
+        #2a) if the paragraph is bigger than chunk_size (400):
+        if para_tokens > chunk_size_tokens:
+            flush()
+            current, current_tokens = [], 0
+            step = max(1, chunk_size_tokens - overlap_tokens)
+            for a in range(0, para_tokens, step):
+                b = min(a + chunk_size_tokens, para_tokens)
+                chunks.append(para[offsets[a][0]:offsets[b - 1][1]])
+                if b == para_tokens:
+                    break
+            continue
+
+        #2b) if adding paragraph would make chunk too big:
+        if current_tokens + para_tokens > chunk_size_tokens:
+            flush()
+            overlap_text = ""
+            if chunks and overlap_tokens > 0:
+                prev = tokenise(chunks[-1])
+                if len(prev) > overlap_tokens:
+                    overlap_text = chunks[-1][prev[-overlap_tokens][0]:]
+                else:
+                    overlap_text = chunks[-1]
+            current = [overlap_text] if overlap_text else []
+            current_tokens = len(tokenise(overlap_text)) if overlap_text else 0
+            
+        current.append(para)
+        current_tokens += para_tokens
+        
+    flush()
+    
+    return [c for c in chunks if c.strip()]
+    
+
 #upload section
 #called in core/routers/upload.py for uploads
 #to summarise changes - the presentation does not state that there should be a fallback for other text types
 #so, i've removed the use of the plaintext extraction 
 def extract_text(file_path: str) -> str:
     ext = os.path.splitext(file_path)[1].lower()
-    print("Debug:" + ext)
 
     if ext == ".pdf":
         return _extract_pdf(file_path)
@@ -128,6 +205,10 @@ def chunk_text(
     chunk_size_tokens = chunk_size_tokens or settings.chunk_size_tokens
     overlap_tokens = overlap_tokens or settings.chunk_overlap_tokens
 
+    #-------------debug----------------#
+    #print("Check chunk size specification: " + str(chunk_size_tokens))
+    #print("Check overlap specifications: " + str(overlap_tokens))
+    #----------------------------------#
     paragraphs = [p for p in text.split("\n\n") if p.strip()]
     chunks: List[str] = []
     current: List[str] = []
@@ -163,8 +244,9 @@ def chunk_text(
 
         current.append(para)
         current_tokens += para_tokens
-
+    
     flush()
+
     return [c for c in chunks if c.strip()]
 
 
@@ -218,7 +300,7 @@ def chunk_text_enriched(text: str, filename: str) -> List[str]:
     scanned once per document (not per chunk) and the filename is sanitized
     before it enters prompt context."""
     filename = _sanitize_source_name(filename)
-    chunks = chunk_text(text)
+    chunks = tokenised_chunking(text)
     markers = list(_PAGE_MARKER_RE.finditer(text))
     if not markers:
         return [f"[From {filename}]\n{chunk}" for chunk in chunks]
