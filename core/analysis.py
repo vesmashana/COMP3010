@@ -152,7 +152,28 @@ one finding rather than repeating it.
 data flow. Must be a simple mermaid flowchart TD or flowchart LR block source (no fences \
 inside the JSON string, no @{...} shape syntax, quoted labels, under ~15 nodes). Otherwise null.
 """
-
+FLAT_PROMPT_LIST = """
+You are Fortis, a senior cybersecurity consultant. You will be \
+given excerpts from a client's uploaded documents/configs/code. 
+Produce a list of vulnerabilities as JSON ONLY -- no prose \
+outside the JSON, no markdown fences.
+Respond with a single JSON object matching exactly this shape:
+{
+  "vulnerabilities": [
+    {
+      "title": string,
+      "severity": "Critical" | "High" | "Medium" | "Low" | "Informational",
+      "description": string,
+      "evidence": string,
+      "source_file": string or null,
+      "remediation": string
+    }
+  ],
+  "overall_risk_rating": "Critical" | "High" | "Medium" | "Low" | "Informational",
+  "recommendations_summary": [string],
+  "diagram": string or null
+}
+"""
 
 def _token_count(text: str) -> int:
     return count_tokens(text)
@@ -175,9 +196,10 @@ def _batch_chunks(chunks: List[str], max_tokens: int) -> List[List[str]]:
     return batches
 
 
-def _framework_context_block() -> str:
+#iterates through a list of predefined framework queries
+def _framework_context_block(vulns: List[str]) -> str:
     seen: Dict[Tuple[str, str], Dict] = {}
-    for q in FRAMEWORK_PROBE_QUERIES:
+    for q in vulns:
         for h in vectorstore.query_frameworks(q, top_k=2):
             meta = h["metadata"]
             seen[(meta["framework"], meta["control_id"])] = h
@@ -216,11 +238,16 @@ async def _call_json(system_prompt: str, user_content: str) -> Dict:
 
 
 async def _call_json_once(system_prompt: str, user_content: str) -> Dict:
+    #sends one request, waits for reply, turns reply text into python dict
     raw = await chat(
         [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}],
         temperature=0.1,
         json_mode=True,
     )
+    print("-----------------------")
+    print("Debug:")
+    print("Model reply:", raw)
+    print("-----------------------")
     return _parse_json_response(raw)
 
 
@@ -245,6 +272,56 @@ def _parse_json_response(text: str) -> Dict:
 # ---- Flat path (small engagements) --------------------------------------
 
 async def _generate_flat(engagement_id: str, focus_instructions: str) -> SecurityReport:
+    #get uploaded document excerpts
+    filenames = vectorstore.list_engagement_files(engagement_id)
+    parts = ["=== Uploaded document excerpts ==="]
+    for filename in filenames:
+        for i, chunk in enumerate(vectorstore.get_document_chunks(engagement_id, filename)):
+                parts.append(f"[{filename} — chunk {i}]\n{chunk}")
+    
+    #send prompt to agent - analyse this document for vulns
+    #and output in this json format
+    user_content = (
+        _engagement_header(engagement_id)
+        #this appends the document search chunks
+        + "\n\n".join(parts)
+        + "\n\n"
+        )
+    if focus_instructions:
+            user_content += f"\n\n=== Additional client instructions ===\n{focus_instructions}"
+    
+    data = await _call_json(FLAT_PROMPT_LIST, user_content)
+
+    #handle conversion of json into the list of vulns
+    vulns = {"placeholder"}
+
+    #run framework_context_block, edited to take the list as an input
+    #and use it instead of the fixed variable
+    user_content = (
+            _engagement_header(engagement_id)
+            #this appends the document search chunks
+            + "\n\n".join(parts)
+            + "\n\n"
+            #calls framework_context_block to get the relevant
+            #framework info
+            + _framework_context_block(vulns)
+        )
+    if focus_instructions:
+        user_content += f"\n\n=== Additional client instructions ===\n{focus_instructions}"
+
+    #prompt - reference and label each finding via framework info
+    #output json in format like the other prompt says to
+    #note here - map to framework controls only when there's a clear match
+    #so top_k should be 1, and it needs to be decided whether program will either
+    #a) tell the agent to only use it if super relevant
+    #b) alter framework search to set a threshold for whether it returns a search result
+    #also - should probably insert rag results into the list of vulns rather than having them
+    #side-by-side
+    data = await _call_json(FLAT_SYSTEM_PROMPT, user_content)
+    return SecurityReport.model_validate(data)
+
+
+async def _generate_flat(engagement_id: str, focus_instructions: str) -> SecurityReport:
     filenames = vectorstore.list_engagement_files(engagement_id)
     parts = ["=== Uploaded document excerpts ==="]
     for filename in filenames:
@@ -253,8 +330,11 @@ async def _generate_flat(engagement_id: str, focus_instructions: str) -> Securit
 
     user_content = (
         _engagement_header(engagement_id)
+        #this appends the document search chunks
         + "\n\n".join(parts)
         + "\n\n"
+        #calls framework_context_block to get the relevant
+        #framework info
         + _framework_context_block()
     )
     if focus_instructions:

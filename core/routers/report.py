@@ -70,6 +70,10 @@ async def generate_report_result(
     try:
         report_intent.enforce_stub_gate(allow_stub)
         report = await generate_security_report(engagement_id, focus_text)
+        print("-----------------------------------")
+        print("DEBUG:")
+        print(report.model_dump_json())
+        print("-----------------------------------")
         filename = report_intent.render_to_report_dir(report, fmt, engagement_id)
     except ValueError as e:
         message = str(e)
