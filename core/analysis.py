@@ -169,10 +169,15 @@ Respond with a single JSON object matching exactly this shape:
       "remediation": string
     }
   ],
-  "overall_risk_rating": "Critical" | "High" | "Medium" | "Low" | "Informational",
-  "recommendations_summary": [string],
-  "diagram": string or null
 }
+"""
+
+#not to be confused with map in multiple passes
+#map meaning map to frameworks
+MAPPING_SYSTEM_PROMPT = """
+agent should be prompted to:
+-judge what the closest match is from framework results 
+-opt to have no framework referenced if the matches aren't good
 """
 
 def _token_count(text: str) -> int:
@@ -312,12 +317,7 @@ async def _generate_flat(engagement_id: str, focus_instructions: str) -> Securit
     #prompt - reference and label each finding via framework info
     #output json in format like the other prompt says to
     #note here - map to framework controls only when there's a clear match
-    #so top_k should be 1, and it needs to be decided whether program will either
-    #a) tell the agent to only use it if super relevant
-    #b) alter framework search to set a threshold for whether it returns a search result
-    #also - should probably insert rag results into the list of vulns rather than having them
-    #side-by-side
-    data = await _call_json(FLAT_SYSTEM_PROMPT, user_content)
+    data = await _call_json(MAPPING_SYSTEM_PROMPT, user_content)
     return SecurityReport.model_validate(data)
 
 
