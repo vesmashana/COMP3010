@@ -31,6 +31,7 @@ from engine import chat
 from .reports.schema import SecurityReport
 from .token_utils import count_tokens
 from .structured import is_valid_mermaid
+from .ingestion import tokenise
 
 logger = logging.getLogger(__name__)
 
@@ -171,13 +172,52 @@ Respond with a single JSON object matching exactly this shape:
   ],
 }
 """
-
+ALLOWED_FRAMEWORKS = {"NIST_CSF", "OWASP_TOP10", "CIS_CONTROLS"}
 #not to be confused with map in multiple passes
 #map meaning map to frameworks
+
+#
 MAPPING_SYSTEM_PROMPT = """
-agent should be prompted to:
--judge what the closest match is from framework results 
--opt to have no framework referenced if the matches aren't good
+You are Fortis, a senior cybersecurity consultant. You have already \
+reviewed a client's full document set and produced a list of vulnerabilities. \
+Each vulnerability below has its own list of candidate framework controls, \
+retrieved because they may be relevant to it. Your task is to choose, for each \
+vulnerability, the ONE candidate control that best describes the security failure, \
+or none if no candidate clearly fits. Then, produce the final security assessment: \
+merge any vulnerabilities that describe the same issue, and write the \
+title, client context, scope, executive summary, overall risk rating, and recommendations.
+
+Respond with a single JSON object matching exactly this shape:
+{
+  "title": string,
+  "client_context": string,
+  "scope": string,
+  "executive_summary": string,
+  "findings": [
+    {
+      "title": string,
+      "severity": "Critical" | "High" | "Medium" | "Low" | "Informational",
+      "description": string,
+      "evidence": string,
+      "source_file": string or null,
+      "framework": "NIST_CSF" | "OWASP_TOP10" | "CIS_CONTROLS" | null,
+      "control_id": string or null,
+      "remediation": string
+    }
+  ],
+  "overall_risk_rating": "Critical" | "High" | "Medium" | "Low" | "Informational",
+  "recommendations_summary": [string],
+  "diagram": string or null
+}
+Rules:
+- Every finding in your output must be traceable to at least one candidate finding you were given.
+- Merge candidate findings that describe the same underlying issue (even across files) into \
+one finding rather than repeating it.
+- Add remediation advice for every finding -- the map step did not include this.
+- Map to a framework control only when there's a clear match; otherwise use null.
+- diagram: include ONLY if the reviewed documents clearly describe a system architecture or \
+data flow. Must be a simple mermaid flowchart TD or flowchart LR block source (no fences \
+inside the JSON string, no @{...} shape syntax, quoted labels, under ~15 nodes). Otherwise null.
 """
 
 def _token_count(text: str) -> int:
@@ -202,9 +242,9 @@ def _batch_chunks(chunks: List[str], max_tokens: int) -> List[List[str]]:
 
 
 #iterates through a list of predefined framework queries
-def _framework_context_block(vulns: List[str]) -> str:
+def _framework_context_block() -> str:
     seen: Dict[Tuple[str, str], Dict] = {}
-    for q in vulns:
+    for q in FRAMEWORK_PROBE_QUERIES:
         for h in vectorstore.query_frameworks(q, top_k=2):
             meta = h["metadata"]
             seen[(meta["framework"], meta["control_id"])] = h
@@ -218,6 +258,40 @@ def _framework_context_block(vulns: List[str]) -> str:
         parts.append(f"[{tag}{suffix}] {h['text']}")
     return "\n".join(parts)
 
+#for vulns as dict - iterate through it
+#& append rag results to the block 
+def vuln_rag(vulns):
+    if "vulnerabilities" not in vulns:
+        return
+    for x in vulns["vulnerabilities"]:
+        #call framework search for the vuln description?
+        #hits = query results -> iterate through hits to save to array
+        x["results"] = []
+        for framework in ALLOWED_FRAMEWORKS:
+            hits = vectorstore.query_frameworks(x["description"], top_k=2, framework = framework)
+            for h in hits:
+                x["results"].append({
+                    "framework": h["metadata"]["framework"],
+                    "control_id": h["metadata"]["control_id"],
+                    "text": h["text"]
+                })
+    return vulns
+
+def findings_rag(vulns):
+    if "findings" not in vulns:
+        return
+    for x in vulns["findings"]:
+        #call framework search for the vuln description?
+        #hits = query results -> iterate through hits to save to array
+        x["results"] = []
+        for framework in ALLOWED_FRAMEWORKS:
+            hits = vectorstore.query_frameworks(x["description"], top_k=2, framework = framework)
+            for h in hits:
+                x["results"].append(h)
+
+    print("Debug - results of RAG append")
+    print(vulns)
+    return vulns
 
 def _engagement_header(engagement_id: str) -> str:
     engagement = store.get_engagement(engagement_id)
@@ -296,24 +370,22 @@ async def _generate_flat(engagement_id: str, focus_instructions: str) -> Securit
             user_content += f"\n\n=== Additional client instructions ===\n{focus_instructions}"
     
     data = await _call_json(FLAT_PROMPT_LIST, user_content)
+    #iterate through the dict of vulns & append rag results
+    data = vuln_rag(data)
 
-    #handle conversion of json into the list of vulns
-    vulns = {"placeholder"}
-
-    #run framework_context_block, edited to take the list as an input
-    #and use it instead of the fixed variable
     user_content = (
             _engagement_header(engagement_id)
-            #this appends the document search chunks
-            + "\n\n".join(parts)
+            #does not need to see the documents to decide whether
+            #framework mappings are appropriate
             + "\n\n"
-            #calls framework_context_block to get the relevant
-            #framework info
-            + _framework_context_block(vulns)
+            + json.dumps(data)
         )
     if focus_instructions:
         user_content += f"\n\n=== Additional client instructions ===\n{focus_instructions}"
 
+    print("Debug - size of step 2 input:")
+    debug = user_content + MAPPING_SYSTEM_PROMPT
+    tokenise(debug)
     #prompt - reference and label each finding via framework info
     #output json in format like the other prompt says to
     #note here - map to framework controls only when there's a clear match
@@ -321,7 +393,7 @@ async def _generate_flat(engagement_id: str, focus_instructions: str) -> Securit
     return SecurityReport.model_validate(data)
 
 
-async def _generate_flat(engagement_id: str, focus_instructions: str) -> SecurityReport:
+async def _generate_flat_old(engagement_id: str, focus_instructions: str) -> SecurityReport:
     filenames = vectorstore.list_engagement_files(engagement_id)
     parts = ["=== Uploaded document excerpts ==="]
     for filename in filenames:
@@ -377,6 +449,8 @@ async def _map_document(filename: str, batches: List[List[str]]) -> Tuple[List[D
     return all_findings, all_key_points
 
 
+#happens in the 2-step way just like my changed flat path code
+#-> just need to fix the framework calls
 async def _generate_map_reduce(engagement_id: str, focus_instructions: str) -> SecurityReport:
     filenames = vectorstore.list_engagement_files(engagement_id)
     plan = _plan_map_batches(engagement_id, filenames, _effective_batch_tokens())
@@ -402,6 +476,7 @@ async def _generate_map_reduce(engagement_id: str, focus_instructions: str) -> S
         "=== Candidate findings extracted from all batches ===\n"
         + json.dumps(all_candidate_findings, indent=2)
     )
+    #
     reduce_parts.append(_framework_context_block())
     if focus_instructions:
         reduce_parts.append(f"=== Additional client instructions ===\n{focus_instructions}")

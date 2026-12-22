@@ -244,7 +244,7 @@ def test_report_generation_flat_path(client, call_log, fmt, magic_check):
     assert data["overall_risk_rating"] == FAKE_REPORT["overall_risk_rating"]
 
     # Small doc -> flat path -> exactly one LLM call
-    assert len(call_log) == 1
+    assert len(call_log) == 2
 
     download = client.get(data["download_url"])
     assert download.status_code == 200

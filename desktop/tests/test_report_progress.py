@@ -158,7 +158,7 @@ def test_stub_report_allowed_with_allow_stub(client, call_log):
     )
     assert resp.status_code == 200
     assert resp.json()["findings_count"] == len(FAKE_REPORT["findings"])
-    assert len(call_log) == 1
+    assert len(call_log) == 2
 
 
 def test_gate_skipped_when_backend_not_stub(monkeypatch, client, call_log):
@@ -170,7 +170,7 @@ def test_gate_skipped_when_backend_not_stub(monkeypatch, client, call_log):
     monkeypatch.setattr(report_router, "_is_stub_backend", lambda: False)
     resp = client.post("/report/generate", json={"engagement_id": eng["id"], "format": "docx"})
     assert resp.status_code == 200
-    assert len(call_log) == 1
+    assert len(call_log) == 2
 
 
 def test_map_reduce_progress_tracks_batches(client):

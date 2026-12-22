@@ -43,6 +43,8 @@ def tokenise(text):
     tokens = bge.tokenizer
     tokenized = tokens(text, add_special_tokens=False, return_offsets_mapping=True)
     #tells you where each token is by array index like token 1 is 0-2, etc
+    print("Debug - token count:")
+    print(len(tokenized["offset_mapping"]))
     return tokenized["offset_mapping"]
 
 def tokenised_chunking(
