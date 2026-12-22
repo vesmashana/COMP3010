@@ -39,7 +39,7 @@ def test_default_plain_chat_uses_2048(fake_model):
 
 def test_default_json_mode_uses_3072(fake_model):
     asyncio.run(llama_engine.chat([{"role": "user", "content": "hi"}], json_mode=True))
-    assert fake_model[0]["max_tokens"] == 3072
+    assert fake_model[0]["max_tokens"] == 6144
 
 
 def test_explicit_max_tokens_is_passed_through(fake_model):

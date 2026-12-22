@@ -264,6 +264,24 @@ def vuln_rag(vulns):
     if "vulnerabilities" not in vulns:
         return
     for x in vulns["vulnerabilities"]:
+        #call framework search for the vuln description
+        #hits = query results -> iterate through hits to save to array
+        x["results"] = []
+        for framework in ALLOWED_FRAMEWORKS:
+            #top_k is 1 right now due to input size being quite large so the looping is not necessary
+            #but qwen can support num_ctx ~32000 very easily
+            #so code remains like this for if i decide top_k should be increased for accuracy 
+            hits = vectorstore.query_frameworks(x["description"], top_k=1, framework = framework)
+            for h in hits:
+                x["results"].append({
+                    "framework": h["metadata"]["framework"],
+                    "control_id": h["metadata"]["control_id"],
+                    "text": h["text"]
+                })
+    return vulns
+
+def findings_rag(vulns):
+    for x in vulns:
         #call framework search for the vuln description?
         #hits = query results -> iterate through hits to save to array
         x["results"] = []
@@ -275,22 +293,7 @@ def vuln_rag(vulns):
                     "control_id": h["metadata"]["control_id"],
                     "text": h["text"]
                 })
-    return vulns
 
-def findings_rag(vulns):
-    if "findings" not in vulns:
-        return
-    for x in vulns["findings"]:
-        #call framework search for the vuln description?
-        #hits = query results -> iterate through hits to save to array
-        x["results"] = []
-        for framework in ALLOWED_FRAMEWORKS:
-            hits = vectorstore.query_frameworks(x["description"], top_k=2, framework = framework)
-            for h in hits:
-                x["results"].append(h)
-
-    print("Debug - results of RAG append")
-    print(vulns)
     return vulns
 
 def _engagement_header(engagement_id: str) -> str:
@@ -470,14 +473,13 @@ async def _generate_map_reduce(engagement_id: str, focus_instructions: str) -> S
             file_summaries.append(f"{filename}: " + "; ".join(key_points))
 
     progress.update(done=progress.snapshot()["total"] - 1, stage="reduce", detail="Merging candidate findings")
+    all_candidate_findings = findings_rag(all_candidate_findings)
     reduce_parts = [_engagement_header(engagement_id)]
     reduce_parts.append("=== Per-file summaries ===\n" + "\n".join(file_summaries))
     reduce_parts.append(
         "=== Candidate findings extracted from all batches ===\n"
         + json.dumps(all_candidate_findings, indent=2)
     )
-    #
-    reduce_parts.append(_framework_context_block())
     if focus_instructions:
         reduce_parts.append(f"=== Additional client instructions ===\n{focus_instructions}")
 
